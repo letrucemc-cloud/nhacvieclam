@@ -128,7 +128,14 @@ public class PollService extends Service {
         String hm = LocalTime.now().format(Store.HM);
         String date = LocalDate.now().toString();
         for (JSONObject it : Store.I.takeDue(hm)) alert(date, it, false);
-        for (JSONObject it : Store.I.takeRepeat(hm, 3600000L)) alert(date, it, true);
+        LocalTime n = LocalTime.now();
+        if (n.getHour() >= 6 && n.getHour() <= 23 && n.getMinute() < 10) {
+            String key = date + "-" + n.getHour();
+            if (!key.equals(cfg().getString("hourKey", ""))) {
+                cfg().edit().putString("hourKey", key).apply();
+                for (JSONObject it : Store.I.takeRepeat(hm, 60000L)) alert(date, it, true);
+            }
+        }
         for (String tid : Store.I.doneToday()) nm.cancel(nid(tid));
     }
 
@@ -145,7 +152,7 @@ public class PollService extends Service {
         nm.notify(id, new Notification.Builder(this, repeat ? CH_REPEAT : CH_ALERT)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("⏰ " + it.optString("time") + " - " + it.optString("title"))
-                .setContentText(repeat ? "Nhắc lại: việc này chưa xong" : "Đến giờ rồi, bấm Xong khi hoàn thành")
+                .setContentText(repeat ? "Nhắc theo giờ: việc này chưa xong" : "Đến giờ rồi, bấm Xong khi hoàn thành")
                 .setContentIntent(po)
                 .addAction(act)
                 .setOngoing(true)

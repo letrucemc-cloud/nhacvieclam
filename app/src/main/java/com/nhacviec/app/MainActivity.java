@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -17,7 +18,9 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -53,7 +56,7 @@ public class MainActivity extends Activity {
     LinearLayout mList, mStrip, mTasks;
     EditText eNote;
     String noteDate = "";
-    boolean noteSuppress;
+    boolean noteSuppress, noteEditing;
     final Runnable saveNoteJob = this::flushNote;
 
     // ---- lịch tháng
@@ -184,7 +187,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onResume() { super.onResume(); resumed = true; h.post(loop); }
-    @Override protected void onPause() { super.onPause(); resumed = false; flushNote(); }
+    @Override protected void onPause() { super.onPause(); resumed = false; lockNote(); }
 
     @Override
     public void onBackPressed() {
@@ -201,7 +204,7 @@ public class MainActivity extends Activity {
     }
 
     void showPage(int i) {
-        flushNote();
+        lockNote();
         page = i;
         pageMain.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
         pageCal.setVisibility(i == 1 ? View.VISIBLE : View.GONE);
@@ -283,6 +286,9 @@ public class MainActivity extends Activity {
         eNote.setTextSize(15);
         eNote.setPadding(dp(8), dp(6), dp(8), dp(6));
         eNote.setBackground(bg(0xFFFAFAFA, 0xFFBDBDBD, 1));
+        eNote.setFocusable(false);
+        eNote.setCursorVisible(false);
+        eNote.setOnClickListener(v -> unlockNote());
         eNote.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence a, int b, int c, int d) { }
             public void onTextChanged(CharSequence a, int b, int c, int d) { }
@@ -304,6 +310,37 @@ public class MainActivity extends Activity {
             Store.I.setNote(noteDate, t);
             PollService.kick();
         }
+    }
+
+    InputMethodManager imm() { return (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE); }
+
+    void unlockNote() {
+        noteEditing = true;
+        eNote.setFocusableInTouchMode(true);
+        eNote.requestFocus();
+        eNote.setCursorVisible(true);
+        eNote.setSelection(eNote.length());
+        imm().showSoftInput(eNote, 0);
+    }
+
+    void lockNote() {
+        flushNote();
+        if (eNote == null) return;
+        noteEditing = false;
+        eNote.clearFocus();
+        eNote.setFocusable(false);
+        eNote.setCursorVisible(false);
+        imm().hideSoftInputFromWindow(eNote.getWindowToken(), 0);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev.getAction() == MotionEvent.ACTION_DOWN && noteEditing && eNote != null) {
+            Rect r = new Rect();
+            eNote.getGlobalVisibleRect(r);
+            if (!r.contains((int) ev.getRawX(), (int) ev.getRawY())) lockNote();
+        }
+        return super.dispatchTouchEvent(ev);
     }
 
     void setNoteText(String s) {
@@ -394,6 +431,54 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Hủy", null).show();
     }
 
+    void stepHour(EditText e, int dir) {
+        LocalTime t;
+        try { t = LocalTime.parse(e.getText().toString().trim(), DateTimeFormatter.ofPattern("H:mm")); }
+        catch (Exception x) { t = LocalTime.of(8, 0); }
+        e.setText(t.plusHours(dir).format(Store.HM));
+    }
+
+    /** Ô giờ: vuốt phải +1h, vuốt trái -1h; chạm một cái mới hiện bàn phím để gõ. */
+    void timeSwipe(final EditText e) {
+        e.setTextSize(30);
+        e.setGravity(Gravity.CENTER);
+        e.setFocusable(false);
+        e.setCursorVisible(false);
+        e.setOnTouchListener(new View.OnTouchListener() {
+            float lastX, downX;
+            boolean moved;
+            public boolean onTouch(View v, MotionEvent ev) {
+                if (e.hasFocus()) return false;
+                switch (ev.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = lastX = ev.getX();
+                        moved = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = ev.getX() - lastX;
+                        if (Math.abs(dx) >= dp(40)) {
+                            stepHour(e, dx > 0 ? 1 : -1);
+                            lastX = ev.getX();
+                            moved = true;
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                        if (!moved && Math.abs(ev.getX() - downX) < dp(10)) {
+                            e.setFocusableInTouchMode(true);
+                            e.requestFocus();
+                            e.setCursorVisible(true);
+                            e.selectAll();
+                            imm().showSoftInput(e, 0);
+                        }
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        });
+    }
+
     void chip(TextView c, boolean on) {
         c.setBackground(bg(on ? BLUE : 0xFFEEEEEE, 0, 0));
         c.setTextColor(on ? Color.WHITE : Color.BLACK);
@@ -405,8 +490,11 @@ public class MainActivity extends Activity {
         final EditText eT = new EditText(this);
         eT.setHint("Việc cần làm");
         final EditText eTm = new EditText(this);
-        eTm.setHint("Giờ HH:MM (ví dụ 08:30)");
+        eTm.setHint("HH:MM");
         eTm.setInputType(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME);
+        timeSwipe(eTm);
+        TextView tHint = tv("◀ vuốt trái / phải: ±1 giờ  ·  chạm vào giờ để gõ ▶", 12, 0xFF888888);
+        tHint.setGravity(Gravity.CENTER);
         final RadioGroup g = new RadioGroup(this);
         g.setOrientation(LinearLayout.HORIZONTAL);
         RadioButton rW = new RadioButton(this), rO = new RadioButton(this);
@@ -414,8 +502,8 @@ public class MainActivity extends Activity {
         rW.setId(1);
         rO.setText("Một lần");
         rO.setId(2);
-        g.addView(rW);
         g.addView(rO);
+        g.addView(rW);
         final boolean[] on = new boolean[7];
         Arrays.fill(on, true);
         final LinearLayout wd = hbox();
@@ -423,7 +511,7 @@ public class MainActivity extends Activity {
         final EditText eD = new EditText(this);
         eD.setHint("Ngày dd/MM/yyyy");
         eD.setText(sel.format(DMY));
-        boolean once = false;
+        boolean once = true;
         if (t != null) {
             eT.setText(t.optString("title"));
             eTm.setText(t.optString("time"));
@@ -459,6 +547,7 @@ public class MainActivity extends Activity {
         g.check(once ? 2 : 1);
         v.addView(eT);
         v.addView(eTm);
+        v.addView(tHint);
         v.addView(g);
         v.addView(wd);
         v.addView(eD);
