@@ -16,7 +16,7 @@ import java.util.List;
 
 /** Chạy nền: nhắc việc đến giờ + đồng bộ với PC (làm máy phụ hoặc làm máy chủ). */
 public class PollService extends Service {
-    static final String CH_BG = "bg", CH_ALERT = "alert";
+    static final String CH_BG = "bg", CH_ALERT = "alert2", CH_REPEAT = "repeat";
     static volatile String syncStatus = "Đồng bộ: tắt";
     static volatile PollService inst;
 
@@ -44,9 +44,16 @@ public class PollService extends Service {
         inst = this;
         nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CH_BG, "Chạy nền", NotificationManager.IMPORTANCE_LOW));
+        long[] pat = {0, 150, 250, 150};  // rung nhẹ 2 lần
         NotificationChannel a = new NotificationChannel(CH_ALERT, "Nhắc việc", NotificationManager.IMPORTANCE_HIGH);
         a.enableVibration(true);
+        a.setVibrationPattern(pat);
         nm.createNotificationChannel(a);
+        NotificationChannel r = new NotificationChannel(CH_REPEAT, "Nhắc lại mỗi giờ", NotificationManager.IMPORTANCE_HIGH);
+        r.enableVibration(true);
+        r.setVibrationPattern(pat);
+        r.setSound(null, null);
+        nm.createNotificationChannel(r);
         startForeground(1, status(syncStatus));
 
         if (in != null && "DONE".equals(in.getAction())) {
@@ -119,11 +126,12 @@ public class PollService extends Service {
     void checkAlerts() {
         String hm = LocalTime.now().format(Store.HM);
         String date = LocalDate.now().toString();
-        for (JSONObject it : Store.I.takeDue(hm)) alert(date, it);
+        for (JSONObject it : Store.I.takeDue(hm)) alert(date, it, false);
+        for (JSONObject it : Store.I.takeRepeat(hm, 3600000L)) alert(date, it, true);
         for (String tid : Store.I.doneToday()) nm.cancel(nid(tid));
     }
 
-    void alert(String date, JSONObject it) {
+    void alert(String date, JSONObject it, boolean repeat) {
         String tid = it.optString("tid");
         int id = nid(tid);
         PendingIntent po = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
@@ -133,10 +141,10 @@ public class PollService extends Service {
         PendingIntent pd = PendingIntent.getService(this, id, d, PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Action act = new Notification.Action.Builder(
                 Icon.createWithResource(this, android.R.drawable.checkbox_on_background), "Xong", pd).build();
-        nm.notify(id, new Notification.Builder(this, CH_ALERT)
+        nm.notify(id, new Notification.Builder(this, repeat ? CH_REPEAT : CH_ALERT)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("⏰ " + it.optString("time") + " - " + it.optString("title"))
-                .setContentText("Đến giờ rồi, bấm Xong khi hoàn thành")
+                .setContentText(repeat ? "Nhắc lại: việc này chưa xong" : "Đến giờ rồi, bấm Xong khi hoàn thành")
                 .setContentIntent(po)
                 .addAction(act)
                 .setOngoing(true)

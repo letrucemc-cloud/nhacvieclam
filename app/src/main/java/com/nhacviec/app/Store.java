@@ -249,6 +249,25 @@ class Store {
             if (!it.optBoolean("deleted") && !it.optBoolean("done") && !it.optBoolean("notified")
                     && it.optString("time").compareTo(hm) <= 0) {
                 put(it, "notified", true);
+                put(it, "alert_at", (double) System.currentTimeMillis());
+                out.add(copy(it));
+            }
+        }
+        if (!out.isEmpty()) save();
+        return out;
+    }
+
+    /** Việc đã đến giờ, chưa xong, lần báo gần nhất cách đây >= everyMs. */
+    synchronized List<JSONObject> takeRepeat(String hm, long everyMs) {
+        List<JSONObject> out = new ArrayList<>();
+        double nowMs = System.currentTimeMillis();
+        JSONArray a = ensureDay(LocalDate.now()).optJSONArray("items");
+        for (int i = 0; a != null && i < a.length(); i++) {
+            JSONObject it = a.optJSONObject(i);
+            if (!it.optBoolean("deleted") && !it.optBoolean("done") && it.optBoolean("notified")
+                    && it.optString("time").compareTo(hm) <= 0
+                    && nowMs - it.optDouble("alert_at", 0) >= everyMs) {
+                put(it, "alert_at", nowMs);
                 out.add(copy(it));
             }
         }
@@ -273,7 +292,7 @@ class Store {
         Iterator<String> k = days.keys();
         while (k.hasNext()) {
             JSONArray a = days.optJSONObject(k.next()).optJSONArray("items");
-            for (int i = 0; a != null && i < a.length(); i++) a.optJSONObject(i).remove("notified");
+            for (int i = 0; a != null && i < a.length(); i++) { a.optJSONObject(i).remove("notified"); a.optJSONObject(i).remove("alert_at"); }
         }
         return d;
     }
@@ -331,6 +350,7 @@ class Store {
                         if (ri.optDouble("ts", 0) > ci.optDouble("ts", 0)) {
                             JSONObject n = copy(ri);
                             put(n, "notified", ci.optBoolean("notified", false));
+                            put(n, "alert_at", ci.optDouble("alert_at", 0));
                             setAt(li, idx, n);
                             ch = true;
                         }
