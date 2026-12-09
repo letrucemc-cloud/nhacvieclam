@@ -8,11 +8,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
+/** Gọi máy chủ PC (cùng giao thức với vieclam.pyw). */
 class Api {
-    static boolean configured(Context c) {
-        return !c.getSharedPreferences("cfg", 0).getString("url", "").trim().isEmpty();
-    }
-
     static JSONObject call(Context c, String method, String path, String body) throws Exception {
         SharedPreferences sp = c.getSharedPreferences("cfg", 0);
         String base = sp.getString("url", "").trim();
@@ -20,7 +17,7 @@ class Api {
         if (!base.startsWith("http")) base = "http://" + base;
         HttpURLConnection h = (HttpURLConnection) new URL(base + path).openConnection();
         h.setConnectTimeout(6000);
-        h.setReadTimeout(8000);
+        h.setReadTimeout(10000);
         h.setRequestMethod(method);
         h.setRequestProperty("X-Token", sp.getString("token", "").trim());
         if (body != null) {
@@ -29,14 +26,14 @@ class Api {
             h.getOutputStream().write(body.getBytes("UTF-8"));
         }
         int code = h.getResponseCode();
-        if (code == 401) throw new Exception("Sai mã bí mật");
-        InputStream is = code < 400 ? h.getInputStream() : h.getErrorStream();
+        if (code == 401) throw new Exception("sai mã bí mật");
+        if (code >= 400) throw new Exception("máy chủ báo lỗi " + code);
+        InputStream is = h.getInputStream();
         ByteArrayOutputStream bo = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
+        byte[] buf = new byte[8192];
         int n;
         while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
         h.disconnect();
-        if (code >= 400) throw new Exception("Lỗi máy chủ " + code);
         return new JSONObject(bo.toString("UTF-8"));
     }
 }

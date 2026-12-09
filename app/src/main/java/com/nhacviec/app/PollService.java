@@ -1,108 +1,146 @@
 package com.nhacviec.app;
 
 import android.app.*;
-import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.drawable.Icon;
 import android.os.IBinder;
-import org.json.JSONArray;
 import org.json.JSONObject;
-import java.text.SimpleDateFormat;
-import java.util.*;
+import java.io.*;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
 
+/** Chạy nền: nhắc việc đến giờ + đồng bộ với PC (làm máy phụ hoặc làm máy chủ). */
 public class PollService extends Service {
     static final String CH_BG = "bg", CH_ALERT = "alert";
+    static volatile String syncStatus = "Đồng bộ: tắt";
+    static volatile PollService inst;
+
     Thread t;
     volatile boolean run;
-    String lastStatus = "";
-    SharedPreferences sp;
+    String lastShown = "";
     NotificationManager nm;
+    ServerSocket ss;
+    String srvErr = null;
+
+    /** Gọi khi dữ liệu/cấu hình đổi: đánh thức vòng lặp ngay. */
+    static void kick() {
+        PollService s = inst;
+        if (s != null && s.t != null) s.t.interrupt();
+    }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
+    SharedPreferences cfg() { return getSharedPreferences("cfg", 0); }
+    static int nid(String tid) { return 100 + (tid.hashCode() & 0xffff); }
+
     @Override
     public int onStartCommand(Intent in, int flags, int id) {
-        sp = getSharedPreferences("cfg", 0);
+        Store.I.init(this);
+        inst = this;
         nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CH_BG, "Chạy nền", NotificationManager.IMPORTANCE_LOW));
         NotificationChannel a = new NotificationChannel(CH_ALERT, "Nhắc việc", NotificationManager.IMPORTANCE_HIGH);
         a.enableVibration(true);
         nm.createNotificationChannel(a);
-        startForeground(1, status("Đang kết nối PC..."));
+        startForeground(1, status(syncStatus));
 
         if (in != null && "DONE".equals(in.getAction())) {
-            final String date = in.getStringExtra("date"), tid = in.getStringExtra("tid");
-            new Thread(() -> {
-                try {
-                    JSONObject b = new JSONObject().put("date", date).put("tid", tid).put("done", true);
-                    handle(Api.call(this, "POST", "/api/tick", b.toString()));
-                } catch (Exception e) { }
-            }).start();
+            String tid = in.getStringExtra("tid");
+            Store.I.tick(in.getStringExtra("date"), tid, true);
+            nm.cancel(nid(tid));
         }
         if (t == null) {
             run = true;
             t = new Thread(this::loop);
             t.start();
+        } else {
+            t.interrupt();
         }
         return START_STICKY;
     }
 
     @Override
-    public void onDestroy() { run = false; super.onDestroy(); }
+    public void onDestroy() {
+        run = false;
+        stopServer();
+        inst = null;
+        super.onDestroy();
+    }
 
+    // ------------------------------------------------ vòng lặp chính
     void loop() {
+        String sig = "";
         while (run) {
             try {
-                handle(Api.call(this, "GET", "/api/state", null));
-                setStatus("Đã kết nối PC • " + new SimpleDateFormat("HH:mm:ss").format(new Date()));
-            } catch (Exception e) {
-                setStatus("Không kết nối được PC: " + e.getMessage());
+                SharedPreferences c = cfg();
+                String mode = c.getString("mode", "local");
+                String port = c.getString("port", "8765");
+                String nsig = mode + "|" + port;
+                if (!nsig.equals(sig)) {
+                    sig = nsig;
+                    stopServer();
+                    srvErr = null;
+                    if (mode.equals("server")) startServer(Integer.parseInt(port));
+                }
+                if (mode.equals("client")) {
+                    syncOnce();
+                } else if (mode.equals("server")) {
+                    syncStatus = srvErr != null ? "Máy chủ LỖI: " + srvErr : "Máy chủ đang chạy ở cổng " + port;
+                } else {
+                    syncStatus = "Đồng bộ: tắt";
+                }
+                checkAlerts();
+            } catch (Throwable e) { }
+            if (!syncStatus.equals(lastShown)) {
+                lastShown = syncStatus;
+                nm.notify(1, status(syncStatus));
             }
-            try { Thread.sleep(15000); } catch (InterruptedException e) { }
+            try { Thread.sleep(10000); } catch (InterruptedException e) { }
         }
     }
 
-    void handle(JSONObject s) throws Exception {
-        String date = s.getString("date");
-        Set<String> sent = new HashSet<>(sp.getStringSet("sent", new HashSet<String>()));
-        if (!date.equals(sp.getString("sent_date", ""))) {
-            sent.clear();
-            sp.edit().putString("sent_date", date).apply();
+    void syncOnce() {
+        try {
+            JSONObject r = Api.call(this, "POST", "/api/sync", Store.I.snapshot().toString());
+            Store.I.merge(r);
+            syncStatus = "Máy phụ: đã đồng bộ lúc " + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
+        } catch (Exception e) {
+            String m = e.getMessage() == null ? "" : e.getMessage();
+            syncStatus = "Máy phụ: " + (m.startsWith("sai") || m.startsWith("máy chủ") ? m : "không kết nối được PC");
         }
-        String now = new SimpleDateFormat("HH:mm").format(new Date());
-        JSONArray arr = s.getJSONArray("items");
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject o = arr.getJSONObject(i);
-            String tid = o.getString("tid"), time = o.getString("time"), title = o.getString("title");
-            int nid = 100 + (tid.hashCode() & 0xffff);
-            if (o.getBoolean("done")) { nm.cancel(nid); continue; }
-            String key = tid + "|" + time;
-            if (time.compareTo(now) <= 0 && !sent.contains(key)) {
-                sent.add(key);
-                alert(nid, date, tid, time, title);
-            }
-        }
-        sp.edit().putStringSet("sent", sent).apply();
     }
 
-    void alert(int nid, String date, String tid, String time, String title) {
-        Intent open = new Intent(this, MainActivity.class);
-        PendingIntent po = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT);
+    // ------------------------------------------------ nhắc việc
+    void checkAlerts() {
+        String hm = LocalTime.now().format(Store.HM);
+        String date = LocalDate.now().toString();
+        for (JSONObject it : Store.I.takeDue(hm)) alert(date, it);
+        for (String tid : Store.I.doneToday()) nm.cancel(nid(tid));
+    }
+
+    void alert(String date, JSONObject it) {
+        String tid = it.optString("tid");
+        int id = nid(tid);
+        PendingIntent po = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_UPDATE_CURRENT);
         Intent d = new Intent(this, PollService.class).setAction("DONE")
                 .putExtra("date", date).putExtra("tid", tid);
-        PendingIntent pd = PendingIntent.getService(this, nid, d, PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent pd = PendingIntent.getService(this, id, d, PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Action act = new Notification.Action.Builder(
                 Icon.createWithResource(this, android.R.drawable.checkbox_on_background), "Xong", pd).build();
-        Notification n = new Notification.Builder(this, CH_ALERT)
+        nm.notify(id, new Notification.Builder(this, CH_ALERT)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
-                .setContentTitle("⏰ " + time + " - " + title)
+                .setContentTitle("⏰ " + it.optString("time") + " - " + it.optString("title"))
                 .setContentText("Đến giờ rồi, bấm Xong khi hoàn thành")
                 .setContentIntent(po)
                 .addAction(act)
                 .setOngoing(true)
-                .build();
-        nm.notify(nid, n);
+                .build());
     }
 
     Notification status(String text) {
@@ -117,9 +155,94 @@ public class PollService extends Service {
                 .build();
     }
 
-    void setStatus(String text) {
-        if (text.equals(lastStatus)) return;
-        lastStatus = text;
-        nm.notify(1, status(text));
+    // ------------------------------------------------ điện thoại làm máy chủ (cùng giao thức PC)
+    void startServer(int port) {
+        try {
+            final ServerSocket s = new ServerSocket(port);
+            ss = s;
+            new Thread(() -> {
+                while (!s.isClosed()) {
+                    try {
+                        final Socket c = s.accept();
+                        new Thread(() -> serve(c)).start();
+                    } catch (Exception e) { break; }
+                }
+            }).start();
+        } catch (Exception e) {
+            srvErr = String.valueOf(e.getMessage());
+        }
+    }
+
+    void stopServer() {
+        try { if (ss != null) ss.close(); } catch (Exception e) { }
+        ss = null;
+    }
+
+    static String line(InputStream in) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        int b;
+        while ((b = in.read()) >= 0) {
+            if (b == '\n') break;
+            if (b != '\r') sb.append((char) b);
+        }
+        return (b < 0 && sb.length() == 0) ? null : sb.toString();
+    }
+
+    void serve(Socket c) {
+        try {
+            c.setSoTimeout(8000);
+            InputStream in = new BufferedInputStream(c.getInputStream());
+            String first = line(in);
+            if (first == null) return;
+            String[] p = first.split(" ");
+            String method = p[0], path = p.length > 1 ? p[1] : "";
+            int len = 0;
+            String tok = "", l;
+            while ((l = line(in)) != null && !l.isEmpty()) {
+                int i = l.indexOf(':');
+                if (i < 0) continue;
+                String k = l.substring(0, i).trim().toLowerCase(), v = l.substring(i + 1).trim();
+                if (k.equals("content-length")) len = Integer.parseInt(v);
+                else if (k.equals("x-token")) tok = v;
+            }
+            byte[] body = new byte[len];
+            int off = 0;
+            while (off < len) {
+                int n = in.read(body, off, len - off);
+                if (n < 0) break;
+                off += n;
+            }
+            String token = cfg().getString("token", "");
+            int code = 200;
+            JSONObject res;
+            if (token.isEmpty() || !token.equals(tok)) {
+                code = 401;
+                res = Store.obj("error", "token");
+            } else if (method.equals("GET") && path.startsWith("/api/state")) {
+                res = Store.I.phoneState();
+            } else if (method.equals("GET") && path.startsWith("/api/ping")) {
+                res = Store.obj("ok", true);
+            } else if (method.equals("POST") && path.startsWith("/api/sync")) {
+                Store.I.merge(new JSONObject(new String(body, "UTF-8")));
+                res = Store.I.snapshot();
+            } else if (method.equals("POST") && path.startsWith("/api/tick")) {
+                JSONObject b = new JSONObject(new String(body, "UTF-8"));
+                Store.I.tick(b.optString("date"), b.optString("tid"), b.optBoolean("done", true));
+                res = Store.I.phoneState();
+            } else {
+                code = 404;
+                res = new JSONObject();
+            }
+            byte[] out = res.toString().getBytes("UTF-8");
+            String head = "HTTP/1.1 " + code + " X\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: "
+                    + out.length + "\r\nConnection: close\r\n\r\n";
+            OutputStream o = c.getOutputStream();
+            o.write(head.getBytes("UTF-8"));
+            o.write(out);
+            o.flush();
+        } catch (Exception e) {
+        } finally {
+            try { c.close(); } catch (Exception e) { }
+        }
     }
 }
