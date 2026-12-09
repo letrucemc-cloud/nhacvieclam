@@ -136,6 +136,9 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    /** Quét lại ngay và báo thông báo (nếu service đã chết thì tự bật lại). */
+    void rescan() { startForegroundService(new Intent(this, PollService.class)); }
+
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
     // =============================================================== vòng đời
@@ -241,7 +244,7 @@ public class MainActivity extends Activity {
             if (d.isAfter(today)) cb.setEnabled(false);
             else cb.setOnCheckedChangeListener((v, c) -> {
                 Store.I.tick(d.toString(), tid, c);
-                PollService.kick();
+                rescan();
                 h.post(this::renderAll);
             });
             box.addView(cb);
@@ -385,7 +388,7 @@ public class MainActivity extends Activity {
                 .setMessage("Xóa việc \"" + t.optString("title") + "\"?\n(Lịch sử các ngày đã qua vẫn giữ nguyên.)")
                 .setPositiveButton("Xóa", (d, w) -> {
                     Store.I.deleteTask(t.optString("id"));
-                    PollService.kick();
+                    rescan();
                     renderAll();
                 })
                 .setNegativeButton("Hủy", null).show();
@@ -489,7 +492,7 @@ public class MainActivity extends Activity {
             Store.put(n, "title", ttl);
             Store.put(n, "time", tm);
             Store.I.saveTask(n);
-            PollService.kick();
+            rescan();
             dlg.dismiss();
             renderAll();
         });

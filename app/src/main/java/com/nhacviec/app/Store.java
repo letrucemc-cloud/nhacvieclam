@@ -204,6 +204,7 @@ class Store {
             JSONObject it = a.optJSONObject(i);
             if (it != null && tid.equals(it.optString("tid")) && !it.optBoolean("deleted")) {
                 put(it, "done", done);
+                if (!done) { put(it, "notified", false); put(it, "alert_at", 0); }
                 put(it, "done_at", done ? (Object) LocalTime.now().format(HM) : JSONObject.NULL);
                 put(it, "ts", now());
                 save();
@@ -349,8 +350,9 @@ class Store {
                         JSONObject ci = li.optJSONObject(idx);
                         if (ri.optDouble("ts", 0) > ci.optDouble("ts", 0)) {
                             JSONObject n = copy(ri);
-                            put(n, "notified", ci.optBoolean("notified", false));
-                            put(n, "alert_at", ci.optDouble("alert_at", 0));
+                            boolean undone = ci.optBoolean("done") && !ri.optBoolean("done");
+                            put(n, "notified", undone ? false : ci.optBoolean("notified", false));
+                            put(n, "alert_at", undone ? 0 : ci.optDouble("alert_at", 0));
                             setAt(li, idx, n);
                             ch = true;
                         }

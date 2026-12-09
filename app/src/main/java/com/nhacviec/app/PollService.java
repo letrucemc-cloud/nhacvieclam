@@ -84,6 +84,7 @@ public class PollService extends Service {
         String sig = "";
         while (run) {
             try {
+                checkAlerts();  // quét + báo ngay, chưa cần chờ đồng bộ
                 SharedPreferences c = cfg();
                 String mode = c.getString("mode", "local");
                 String port = c.getString("port", "8765");
