@@ -32,6 +32,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -42,11 +43,16 @@ public class MainActivity extends Activity {
     static final DateTimeFormatter DMY = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     static final int MATCH = -1, WRAP = -2;
     static final int BLUE = 0xFF1976D2;
+    static final int ORANGE = 0xFFF57C00;
+
+    static boolean isCounter(String title) { return title.trim().matches(".*\\+\\d+$"); }
 
     final Handler h = new Handler(Looper.getMainLooper());
     SharedPreferences sp;
     TextView title;
-    View pageMain, pageCal, pageConn;
+    View pageMain, pageCal, pageTasks, pageConn;
+    LinearLayout tAll;
+    TextView mTaskHdr;
     int page = 0;
     boolean resumed;
 
@@ -167,9 +173,11 @@ public class MainActivity extends Activity {
         FrameLayout frame = new FrameLayout(this);
         pageMain = buildMain();
         pageCal = buildCal();
+        pageTasks = buildTasksPage();
         pageConn = buildConn();
         frame.addView(pageMain, new FrameLayout.LayoutParams(MATCH, MATCH));
         frame.addView(pageCal, new FrameLayout.LayoutParams(MATCH, MATCH));
+        frame.addView(pageTasks, new FrameLayout.LayoutParams(MATCH, MATCH));
         frame.addView(pageConn, new FrameLayout.LayoutParams(MATCH, MATCH));
         root.addView(frame, lp(MATCH, 0, 1));
         setContentView(root);
@@ -198,7 +206,8 @@ public class MainActivity extends Activity {
         PopupMenu m = new PopupMenu(this, anchor);
         m.getMenu().add(0, 0, 0, "🏠  Hôm nay");
         m.getMenu().add(0, 1, 1, "📅  Lịch tháng");
-        m.getMenu().add(0, 2, 2, "🔗  Kết nối");
+        m.getMenu().add(0, 2, 2, "📋  Việc làm");
+        m.getMenu().add(0, 3, 3, "🔗  Kết nối");
         m.setOnMenuItemClickListener(i -> { showPage(i.getItemId()); return true; });
         m.show();
     }
@@ -208,50 +217,72 @@ public class MainActivity extends Activity {
         page = i;
         pageMain.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
         pageCal.setVisibility(i == 1 ? View.VISIBLE : View.GONE);
-        pageConn.setVisibility(i == 2 ? View.VISIBLE : View.GONE);
-        title.setText(new String[]{"Hôm nay", "Lịch tháng", "Kết nối"}[i]);
-        if (i == 2) loadConn();
+        pageTasks.setVisibility(i == 2 ? View.VISIBLE : View.GONE);
+        pageConn.setVisibility(i == 3 ? View.VISIBLE : View.GONE);
+        title.setText(new String[]{"Hôm nay", "Lịch tháng", "Việc làm", "Kết nối"}[i]);
+        if (i == 3) loadConn();
         renderAll();
     }
 
     void renderAll() {
         if (page == 0) renderMain();
         else if (page == 1) renderCal();
+        else if (page == 2) fillTaskList(tAll, Store.I.tasks(), true);
         else tvConn.setText(PollService.syncStatus);
     }
 
     // =============================================================== danh sách việc (dùng chung)
+    TextView header(String s) {
+        TextView t = tv(s, 14, 0xFF666666);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setPadding(0, dp(8), 0, dp(2));
+        return t;
+    }
+
     void fillItems(LinearLayout box, final LocalDate d) {
         final LocalDate today = LocalDate.now();
         List<JSONObject> items = Store.I.itemsFor(d, today);
         StringBuilder sb = new StringBuilder(d.toString());
         for (JSONObject o : items)
             sb.append('|').append(o.optString("tid")).append(o.optString("time")).append(o.optString("title"))
-                    .append(o.optBoolean("done")).append(o.isNull("done_at") ? "" : o.optString("done_at"));
+                    .append(o.optString("mode")).append(o.optBoolean("done"))
+                    .append(o.isNull("done_at") ? "" : o.optString("done_at"));
         if (!changed(box, sb.toString())) return;
         box.removeAllViews();
         if (items.isEmpty()) {
             box.addView(tv("Không có việc nào trong ngày này", 15, 0xFF888888));
             return;
         }
-        for (JSONObject o : items) {
-            final String tid = o.optString("tid");
-            boolean done = o.optBoolean("done");
-            CheckBox cb = new CheckBox(this);
-            String t = o.optString("time") + "   " + o.optString("title");
-            if (done && !o.isNull("done_at")) t += "   ✔ " + o.optString("done_at");
-            cb.setText(t);
-            cb.setTextSize(17);
-            cb.setTextColor(done ? 0xFF2E7D32 : d.isBefore(today) ? 0xFFC62828 : 0xFF222222);
-            cb.setChecked(done);
-            if (d.isAfter(today)) cb.setEnabled(false);
-            else cb.setOnCheckedChangeListener((v, c) -> {
-                Store.I.tick(d.toString(), tid, c);
-                rescan();
-                h.post(this::renderAll);
-            });
-            box.addView(cb);
+        List<JSONObject> daily = new ArrayList<>(), once = new ArrayList<>();
+        for (JSONObject o : items) (o.optString("mode").equals("once") ? once : daily).add(o);
+        if (!daily.isEmpty()) {
+            box.addView(header("🔁 Việc hằng ngày"));
+            for (JSONObject o : daily) box.addView(itemView(o, d, today));
         }
+        if (!once.isEmpty()) {
+            box.addView(header("📌 Việc một lần"));
+            for (JSONObject o : once) box.addView(itemView(o, d, today));
+        }
+    }
+
+    CheckBox itemView(JSONObject o, final LocalDate d, LocalDate today) {
+        final String tid = o.optString("tid");
+        boolean done = o.optBoolean("done");
+        CheckBox cb = new CheckBox(this);
+        String t = o.optString("time") + "   " + o.optString("title");
+        if (done && !o.isNull("done_at")) t += "   ✔ " + o.optString("done_at");
+        cb.setText(t);
+        cb.setTextSize(17);
+        cb.setTextColor(done ? 0xFF2E7D32 : isCounter(o.optString("title")) ? ORANGE
+                : d.isBefore(today) ? 0xFFC62828 : 0xFF222222);
+        cb.setChecked(done);
+        if (d.isAfter(today)) cb.setEnabled(false);
+        else cb.setOnCheckedChangeListener((v, c) -> {
+            Store.I.tick(d.toString(), tid, c);
+            rescan();
+            h.post(this::renderAll);
+        });
+        return cb;
     }
 
     // =============================================================== TRANG CHÍNH
@@ -269,7 +300,8 @@ public class MainActivity extends Activity {
         p.addView(mStrip, lp(MATCH, WRAP, 0));
 
         LinearLayout hdr = hbox();
-        TextView ht = tv("Việc nhắc", 15, 0xFF333333);
+        TextView ht = tv("Việc nhắc hôm nay", 15, 0xFF333333);
+        mTaskHdr = ht;
         ht.setTypeface(null, Typeface.BOLD);
         hdr.addView(ht, lp(0, WRAP, 1));
         hdr.addView(small("＋ Thêm", v -> taskDialog(null)));
@@ -400,24 +432,60 @@ public class MainActivity extends Activity {
     }
 
     void renderTasks() {
-        List<JSONObject> ts = Store.I.tasks();
-        StringBuilder sb = new StringBuilder();
+        LocalDate today = LocalDate.now();
+        mTaskHdr.setText(sel.equals(today) ? "Việc nhắc hôm nay" : "Việc nhắc ngày " + sel.format(DateTimeFormatter.ofPattern("dd/MM")));
+        fillTaskList(mTasks, Store.I.tasksFor(sel), false);
+    }
+
+    void fillTaskList(LinearLayout box, List<JSONObject> ts, boolean grouped) {
+        StringBuilder sb = new StringBuilder(grouped ? "g" : "f");
         for (JSONObject t : ts) sb.append(t.toString());
-        if (!changed(mTasks, sb.toString())) return;
-        mTasks.removeAllViews();
+        if (!changed(box, sb.toString())) return;
+        box.removeAllViews();
         if (ts.isEmpty()) {
-            mTasks.addView(tv("Chưa có việc nhắc. Bấm ＋ Thêm.", 14, 0xFF888888));
+            box.addView(tv("Chưa có việc nhắc. Bấm ＋ Thêm.", 14, 0xFF888888));
             return;
         }
-        for (final JSONObject t : ts) {
-            LinearLayout row = hbox();
-            row.setPadding(dp(4), dp(2), 0, dp(2));
-            TextView x = tv(t.optString("time") + "  " + t.optString("title") + "\n" + describe(t), 14, 0xFF222222);
-            row.addView(x, lp(0, WRAP, 1));
-            row.addView(small("Sửa", v -> taskDialog(t)));
-            row.addView(small("Xóa", v -> confirmDelete(t)));
-            mTasks.addView(row);
+        if (!grouped) {
+            for (JSONObject t : ts) box.addView(taskRow(t));
+            return;
         }
+        List<JSONObject> daily = new ArrayList<>(), once = new ArrayList<>();
+        for (JSONObject t : ts) ("once".equals(t.optString("mode")) ? once : daily).add(t);
+        Collections.sort(once, (x, y) -> (x.optString("date") + x.optString("time")).compareTo(y.optString("date") + y.optString("time")));
+        if (!daily.isEmpty()) {
+            box.addView(header("🔁 Việc hằng ngày / hằng tuần"));
+            for (JSONObject t : daily) box.addView(taskRow(t));
+        }
+        if (!once.isEmpty()) {
+            box.addView(header("📌 Việc một lần"));
+            for (JSONObject t : once) box.addView(taskRow(t));
+        }
+    }
+
+    View taskRow(final JSONObject t) {
+        LinearLayout row = hbox();
+        row.setPadding(dp(4), dp(2), 0, dp(2));
+        TextView x = tv(t.optString("time") + "  " + t.optString("title") + "\n" + describe(t), 14,
+                isCounter(t.optString("title")) ? ORANGE : 0xFF222222);
+        row.addView(x, lp(0, WRAP, 1));
+        row.addView(small("Sửa", v -> taskDialog(t)));
+        row.addView(small("Xóa", v -> confirmDelete(t)));
+        return row;
+    }
+
+    View buildTasksPage() {
+        LinearLayout p = vbox();
+        p.setPadding(dp(10), dp(6), dp(10), dp(6));
+        LinearLayout hdr = hbox();
+        TextView t = tv("Tất cả việc nhắc", 17, BLUE);
+        t.setTypeface(null, Typeface.BOLD);
+        hdr.addView(t, lp(0, WRAP, 1));
+        hdr.addView(small("＋ Thêm", v -> taskDialog(null)));
+        p.addView(hdr);
+        tAll = vbox();
+        p.addView(scroll(tAll), lp(MATCH, 0, 1));
+        return p;
     }
 
     void confirmDelete(final JSONObject t) {

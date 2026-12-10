@@ -118,6 +118,7 @@ class Store {
             }
             if (done) continue;
             put(t, "rolled", true);
+            put(t, "deleted", true);   // bỏ bản cũ khỏi danh sách việc, chỉ giữ bản +N
             put(t, "ts", now());
             ch = true;
             int p = id.indexOf("_r");
@@ -180,8 +181,18 @@ class Store {
         if (a == null) return;
         for (int i = 0; i < a.length(); i++) {
             JSONObject o = a.optJSONObject(i);
-            if (o != null && !o.optBoolean("deleted")) out.add(copy(o));
+            if (o != null && !o.optBoolean("deleted")) {
+                JSONObject c = copy(o);
+                put(c, "mode", modeOf(o.optString("tid")));
+                out.add(c);
+            }
         }
+    }
+
+    private String modeOf(String tid) {
+        JSONArray ta = tasksArr();
+        int i = indexOf(ta, "id", tid);
+        return i >= 0 && "once".equals(ta.optJSONObject(i).optString("mode")) ? "once" : "week";
     }
 
     // ---------- đọc cho giao diện (luôn trả bản sao)
@@ -198,7 +209,8 @@ class Store {
                 JSONObject t = ta.optJSONObject(i);
                 if (t != null && !t.optBoolean("deleted") && applies(t, d))
                     out.add(obj("tid", t.optString("id"), "title", t.optString("title"),
-                            "time", t.optString("time"), "done", false));
+                            "time", t.optString("time"), "done", false,
+                            "mode", "once".equals(t.optString("mode")) ? "once" : "week"));
             }
             Collections.sort(out, (x, y) -> x.optString("time").compareTo(y.optString("time")));
         }
@@ -233,7 +245,21 @@ class Store {
         JSONArray ta = tasksArr();
         for (int i = 0; i < ta.length(); i++) {
             JSONObject t = ta.optJSONObject(i);
-            if (t != null && !t.optBoolean("deleted")) out.add(copy(t));
+            if (t == null || t.optBoolean("deleted")) continue;
+            if ("once".equals(t.optString("mode")) && t.optString("date").compareTo(LocalDate.now().toString()) < 0) continue;
+            out.add(copy(t));
+        }
+        Collections.sort(out, (x, y) -> x.optString("time").compareTo(y.optString("time")));
+        return out;
+    }
+
+    /** Việc nhắc áp dụng cho đúng ngày d. */
+    synchronized List<JSONObject> tasksFor(LocalDate d) {
+        List<JSONObject> out = new ArrayList<>();
+        JSONArray ta = tasksArr();
+        for (int i = 0; i < ta.length(); i++) {
+            JSONObject t = ta.optJSONObject(i);
+            if (t != null && !t.optBoolean("deleted") && applies(t, d)) out.add(copy(t));
         }
         Collections.sort(out, (x, y) -> x.optString("time").compareTo(y.optString("time")));
         return out;

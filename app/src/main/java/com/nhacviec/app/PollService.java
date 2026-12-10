@@ -166,14 +166,15 @@ public class PollService extends Service {
         PendingIntent pd = PendingIntent.getService(this, id, d, PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Action act = new Notification.Action.Builder(
                 Icon.createWithResource(this, android.R.drawable.checkbox_on_background), "Xong", pd).build();
-        nm.notify(id, new Notification.Builder(this, channel)
+        Notification.Builder nb = new Notification.Builder(this, channel)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("⏰ " + it.optString("time") + " - " + it.optString("title"))
                 .setContentText(text)
                 .setContentIntent(po)
                 .addAction(act)
-                .setOngoing(true)
-                .build());
+                .setOngoing(true);
+        if (it.optString("title").matches(".*\\+\\d+$")) nb.setColor(0xFFF57C00);
+        nm.notify(id, nb.build());
     }
 
     Notification status(String text) {
