@@ -543,6 +543,7 @@ public class MainActivity extends Activity {
             row.addView(small("Sửa", v -> taskDialog(t)));
             row.addView(small("Xóa", v -> confirmDelete(t)));
         }
+        if (deleted || past) row.addView(small("Copy", v -> taskDialog(null, t)));
         return row;
     }
 
@@ -635,7 +636,10 @@ public class MainActivity extends Activity {
         c.setTextColor(on ? Color.WHITE : Color.BLACK);
     }
 
-    void taskDialog(final JSONObject t) {
+    void taskDialog(JSONObject t) { taskDialog(t, null); }
+
+    /** copyFrom != null: mở như "Thêm việc nhắc" nhưng điền sẵn tên + giờ của việc cũ (bỏ đuôi +N), ngày = hôm nay. */
+    void taskDialog(final JSONObject t, JSONObject copyFrom) {
         LinearLayout v = vbox();
         v.setPadding(dp(20), dp(8), dp(20), dp(4));
         final EditText eT = new EditText(this);
@@ -676,6 +680,11 @@ public class MainActivity extends Activity {
             }
         } else {
             eTm.setText("08:00");
+            if (copyFrom != null) {
+                eT.setText(copyFrom.optString("title").trim().replaceAll("\\s*\\+\\d+$", ""));
+                if (!copyFrom.optString("time").isEmpty()) eTm.setText(copyFrom.optString("time"));
+                eD.setText(LocalDate.now().format(DMY));
+            }
         }
         for (int i = 0; i < 7; i++) {
             final int k = i;
