@@ -528,7 +528,7 @@ public class MainActivity extends Activity {
         LinearLayout left = vbox();
         TextView a = tv(t.optString("time") + "  " + t.optString("title"), 16,
                 deleted ? 0xFF9E9E9E : isCounter(t.optString("title")) ? ORANGE : 0xFF222222);
-        if (deleted) a.setPaintFlags(a.getPaintFlags() | Paint.STRIKE_THRU_FLAG);
+        if (deleted) a.setPaintFlags(a.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
         left.addView(a);
         String sub = describe(t);
         String st = t.optString("status");
