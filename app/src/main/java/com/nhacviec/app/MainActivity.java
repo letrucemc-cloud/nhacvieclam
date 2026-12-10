@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -35,6 +36,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.UUID;
 
@@ -227,7 +230,7 @@ public class MainActivity extends Activity {
     void renderAll() {
         if (page == 0) renderMain();
         else if (page == 1) renderCal();
-        else if (page == 2) fillTaskList(tAll, Store.I.tasks(), true);
+        else if (page == 2) fillAllTasks(tAll);
         else tvConn.setText(PollService.syncStatus);
     }
 
@@ -463,6 +466,86 @@ public class MainActivity extends Activity {
         }
     }
 
+    static final int[] DAY_BG = {0xFFE3F2FD, 0xFFE8F5E9, 0xFFFFF3E0, 0xFFF3E5F5, 0xFFE0F7FA, 0xFFFFFDE7};
+    static final int[] DAY_FG = {0xFF1565C0, 0xFF2E7D32, 0xFFEF6C00, 0xFF6A1B9A, 0xFF00838F, 0xFF9E9D24};
+
+    /** Trang Việc làm: toàn bộ việc từ trước đến nay; mỗi ngày một màu; việc đã xóa bị gạch ngang. */
+    void fillAllTasks(LinearLayout box) {
+        List<JSONObject> all = Store.I.allTasks();
+        StringBuilder sb = new StringBuilder("all" + LocalDate.now());
+        for (JSONObject t : all) sb.append(t.toString());
+        if (!changed(box, sb.toString())) return;
+        box.removeAllViews();
+        if (all.isEmpty()) {
+            box.addView(tv("Chưa có việc nào. Bấm ＋ Thêm.", 14, 0xFF888888));
+            return;
+        }
+        LocalDate today = LocalDate.now();
+        List<JSONObject> daily = new ArrayList<>();
+        Map<String, List<JSONObject>> byDate = new LinkedHashMap<>();
+        Collections.sort(all, (x, y) -> (y.optString("date") + y.optString("time")).compareTo(x.optString("date") + x.optString("time")));
+        for (JSONObject t : all) {
+            if ("once".equals(t.optString("mode"))) {
+                String d = t.optString("date");
+                if (!byDate.containsKey(d)) byDate.put(d, new ArrayList<JSONObject>());
+                byDate.get(d).add(t);
+            } else daily.add(t);
+        }
+        Collections.sort(daily, (x, y) -> x.optString("time").compareTo(y.optString("time")));
+        if (!daily.isEmpty()) {
+            box.addView(header("🔁 Việc hằng ngày / hằng tuần"));
+            for (JSONObject t : daily) box.addView(histRow(t, 0xFFF5F5F5, today));
+        }
+        int idx = 0;
+        for (Map.Entry<String, List<JSONObject>> e : byDate.entrySet()) {
+            int bgc = DAY_BG[idx % DAY_BG.length], fg = DAY_FG[idx % DAY_FG.length];
+            idx++;
+            String label = e.getKey();
+            try {
+                LocalDate d = LocalDate.parse(e.getKey());
+                label = "📅 " + WD[d.getDayOfWeek().getValue() - 1] + " " + d.format(DMY)
+                        + (d.equals(today) ? "  (hôm nay)" : d.isAfter(today) ? "  (sắp tới)" : "");
+            } catch (Exception ex) { }
+            TextView hd = tv(label, 15, fg);
+            hd.setTypeface(null, Typeface.BOLD);
+            hd.setBackground(bg(bgc, fg, 1));
+            hd.setPadding(dp(8), dp(6), dp(8), dp(6));
+            LinearLayout.LayoutParams hl = lp(MATCH, WRAP, 0);
+            hl.setMargins(0, dp(10), 0, dp(2));
+            box.addView(hd, hl);
+            List<JSONObject> l = e.getValue();
+            Collections.sort(l, (x, y) -> x.optString("time").compareTo(y.optString("time")));
+            for (JSONObject t : l) box.addView(histRow(t, bgc, today));
+        }
+    }
+
+    View histRow(final JSONObject t, int bgc, LocalDate today) {
+        boolean deleted = t.optBoolean("deleted");
+        boolean once = "once".equals(t.optString("mode"));
+        LinearLayout row = hbox();
+        row.setBackgroundColor(bgc);
+        row.setPadding(dp(8), dp(4), dp(4), dp(4));
+        LinearLayout left = vbox();
+        TextView a = tv(t.optString("time") + "  " + t.optString("title"), 16,
+                deleted ? 0xFF9E9E9E : isCounter(t.optString("title")) ? ORANGE : 0xFF222222);
+        if (deleted) a.setPaintFlags(a.getPaintFlags() | Paint.STRIKE_THRU_FLAG);
+        left.addView(a);
+        String sub = describe(t);
+        String st = t.optString("status");
+        if (t.optBoolean("rolled")) sub += "  ·  ↪ đã chuyển sang ngày sau";
+        else if (deleted) sub += "  ·  đã xóa";
+        else if (st.equals("done")) sub += "  ·  ✔ xong" + (t.optString("done_at").isEmpty() ? "" : " " + t.optString("done_at"));
+        else if (st.equals("undone")) sub += "  ·  ✘ chưa làm";
+        left.addView(tv(sub, 13, 0xFF666666));
+        row.addView(left, lp(0, WRAP, 1));
+        boolean past = once && t.optString("date").compareTo(today.toString()) < 0;
+        if (!deleted && !past) {
+            row.addView(small("Sửa", v -> taskDialog(t)));
+            row.addView(small("Xóa", v -> confirmDelete(t)));
+        }
+        return row;
+    }
+
     View taskRow(final JSONObject t) {
         LinearLayout row = hbox();
         row.setPadding(dp(4), dp(2), 0, dp(2));
@@ -478,7 +561,7 @@ public class MainActivity extends Activity {
         LinearLayout p = vbox();
         p.setPadding(dp(10), dp(6), dp(10), dp(6));
         LinearLayout hdr = hbox();
-        TextView t = tv("Tất cả việc nhắc", 17, BLUE);
+        TextView t = tv("Tổng hợp việc làm", 17, BLUE);
         t.setTypeface(null, Typeface.BOLD);
         hdr.addView(t, lp(0, WRAP, 1));
         hdr.addView(small("＋ Thêm", v -> taskDialog(null)));

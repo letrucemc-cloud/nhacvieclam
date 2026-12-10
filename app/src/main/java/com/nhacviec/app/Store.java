@@ -253,6 +253,34 @@ class Store {
         return out;
     }
 
+    /** Toàn bộ việc nhắc từ trước đến nay, kể cả đã xóa; việc một lần kèm trạng thái xong/chưa. */
+    synchronized List<JSONObject> allTasks() {
+        List<JSONObject> out = new ArrayList<>();
+        JSONArray ta = tasksArr();
+        String today = LocalDate.now().toString();
+        for (int i = 0; i < ta.length(); i++) {
+            JSONObject t = ta.optJSONObject(i);
+            if (t == null) continue;
+            JSONObject c = copy(t);
+            if ("once".equals(t.optString("mode"))) {
+                String ds = t.optString("date"), st = "";
+                JSONObject rec = day(ds, false);
+                JSONArray a = rec == null ? null : rec.optJSONArray("items");
+                for (int k = 0; a != null && k < a.length(); k++) {
+                    JSONObject it = a.optJSONObject(k);
+                    if (it != null && t.optString("id").equals(it.optString("tid")) && it.optBoolean("done")) {
+                        st = "done";
+                        put(c, "done_at", it.isNull("done_at") ? "" : it.optString("done_at"));
+                    }
+                }
+                if (st.isEmpty() && ds.compareTo(today) < 0) st = "undone";
+                put(c, "status", st);
+            }
+            out.add(c);
+        }
+        return out;
+    }
+
     /** Việc nhắc áp dụng cho đúng ngày d. */
     synchronized List<JSONObject> tasksFor(LocalDate d) {
         List<JSONObject> out = new ArrayList<>();
