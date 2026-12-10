@@ -12,11 +12,11 @@ import java.net.Socket;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
-import java.util.List;
+import java.util.*;
 
 /** Chạy nền: nhắc việc đến giờ + đồng bộ với PC (làm máy phụ hoặc làm máy chủ). */
 public class PollService extends Service {
-    static final String CH_BG = "bg", CH_ALERT = "alert2", CH_REPEAT = "repeat";
+    static final String CH_BG = "bg", CH_ALERT = "alert2", CH_REPEAT = "repeat", CH_QUIET = "quiet";
     static volatile String syncStatus = "Đồng bộ: tắt";
     static volatile PollService inst;
 
@@ -54,6 +54,7 @@ public class PollService extends Service {
         r.setVibrationPattern(pat);
         r.setSound(null, null);
         nm.createNotificationChannel(r);
+        nm.createNotificationChannel(new NotificationChannel(CH_QUIET, "Danh sách việc chưa làm", NotificationManager.IMPORTANCE_LOW));
         startForeground(1, status(syncStatus));
 
         if (in != null && "DONE".equals(in.getAction())) {
@@ -125,21 +126,37 @@ public class PollService extends Service {
 
     // ------------------------------------------------ nhắc việc
     void checkAlerts() {
-        String hm = LocalTime.now().format(Store.HM);
-        String date = LocalDate.now().toString();
-        for (JSONObject it : Store.I.takeDue(hm)) alert(date, it, false);
         LocalTime n = LocalTime.now();
+        String hm = n.format(Store.HM), date = LocalDate.now().toString();
+        List<JSONObject> fresh = Store.I.takeDue(hm);
+        boolean hourly = false;
         if (n.getHour() >= 6 && n.getHour() <= 23 && n.getMinute() < 10) {
             String key = date + "-" + n.getHour();
             if (!key.equals(cfg().getString("hourKey", ""))) {
                 cfg().edit().putString("hourKey", key).apply();
-                for (JSONObject it : Store.I.takeRepeat(hm, 60000L)) alert(date, it, true);
+                hourly = true;
             }
         }
+        if (!fresh.isEmpty() || hourly) round(date, hm, fresh);
         for (String tid : Store.I.doneToday()) nm.cancel(nid(tid));
     }
 
-    void alert(String date, JSONObject it, boolean repeat) {
+    /** Mỗi lần nhắc: đăng lại tất cả việc chưa làm; chỉ cái đầu tiên kêu/rung, các cái sau im lặng. */
+    void round(String date, String hm, List<JSONObject> fresh) {
+        final Set<String> nw = new HashSet<>();
+        for (JSONObject it : fresh) nw.add(it.optString("tid"));
+        List<JSONObject> all = Store.I.pendingDue(hm);
+        Collections.sort(all, (a, b) -> Boolean.compare(nw.contains(b.optString("tid")), nw.contains(a.optString("tid"))));
+        boolean buzzed = false;
+        for (JSONObject it : all) {
+            boolean isNew = nw.contains(it.optString("tid"));
+            String ch = buzzed ? CH_QUIET : isNew ? CH_ALERT : CH_REPEAT;
+            buzzed = true;
+            alert(date, it, ch, isNew ? "Đến giờ rồi, bấm Xong khi hoàn thành" : "Chưa làm xong, bấm Xong khi hoàn thành");
+        }
+    }
+
+    void alert(String date, JSONObject it, String channel, String text) {
         String tid = it.optString("tid");
         int id = nid(tid);
         PendingIntent po = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
@@ -149,10 +166,10 @@ public class PollService extends Service {
         PendingIntent pd = PendingIntent.getService(this, id, d, PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Action act = new Notification.Action.Builder(
                 Icon.createWithResource(this, android.R.drawable.checkbox_on_background), "Xong", pd).build();
-        nm.notify(id, new Notification.Builder(this, repeat ? CH_REPEAT : CH_ALERT)
+        nm.notify(id, new Notification.Builder(this, channel)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("⏰ " + it.optString("time") + " - " + it.optString("title"))
-                .setContentText(repeat ? "Nhắc theo giờ: việc này chưa xong" : "Đến giờ rồi, bấm Xong khi hoàn thành")
+                .setContentText(text)
                 .setContentIntent(po)
                 .addAction(act)
                 .setOngoing(true)

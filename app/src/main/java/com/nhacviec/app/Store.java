@@ -10,6 +10,9 @@ import java.nio.file.Files;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.*;
 
 /** Kho dữ liệu, cùng định dạng với data.json của bản PC để đồng bộ/gộp được. */
@@ -92,7 +95,48 @@ class Store {
     }
 
     /** Tạo/cập nhật danh sách việc của ngày d (dùng cho hôm nay). */
+    /** Việc "một lần" của ngày cũ mà chưa xong -> tự tạo bản sao mới cho hôm nay. */
+    private void rollOver(LocalDate today) {
+        JSONArray ta = tasksArr();
+        int n = ta.length();
+        boolean ch = false;
+        for (int i = 0; i < n; i++) {
+            JSONObject t = ta.optJSONObject(i);
+            if (t == null || t.optBoolean("deleted") || t.optBoolean("rolled")
+                    || !"once".equals(t.optString("mode"))) continue;
+            LocalDate od;
+            try { od = LocalDate.parse(t.optString("date")); } catch (Exception e) { continue; }
+            if (!od.isBefore(today)) continue;
+            String id = t.optString("id");
+            boolean done = false;
+            JSONObject rec = day(od.toString(), false);
+            JSONArray a = rec == null ? null : rec.optJSONArray("items");
+            for (int k = 0; a != null && k < a.length(); k++) {
+                JSONObject it = a.optJSONObject(k);
+                if (it != null && id.equals(it.optString("tid")) && (it.optBoolean("done") || it.optBoolean("deleted")))
+                    done = true;
+            }
+            if (done) continue;
+            put(t, "rolled", true);
+            put(t, "ts", now());
+            ch = true;
+            int p = id.indexOf("_r");
+            String nid = (p > 0 ? id.substring(0, p) : id) + "_r" + today;
+            if (indexOf(ta, "id", nid) >= 0) continue;
+            // đếm số ngày đã bỏ qua: "Việc" -> "Việc +1" -> "Việc +2" ...
+            Matcher mt = Pattern.compile("^(.*?)\\s*\\+(\\d+)$").matcher(t.optString("title").trim());
+            String baseTitle = t.optString("title").trim();
+            int count = 0;
+            if (mt.matches()) { baseTitle = mt.group(1); count = Integer.parseInt(mt.group(2)); }
+            count += (int) Math.max(1, ChronoUnit.DAYS.between(od, today));
+            ta.put(obj("id", nid, "title", baseTitle + " +" + count, "time", t.optString("time"),
+                    "mode", "once", "date", today.toString(), "ts", now()));
+        }
+        if (ch) save();
+    }
+
     private JSONObject ensureDay(LocalDate d) {
+        if (d.equals(LocalDate.now())) rollOver(d);
         JSONObject rec = day(d.toString(), true);
         JSONArray items = rec.optJSONArray("items");
         if (items == null) { items = new JSONArray(); put(rec, "items", items); }
@@ -273,6 +317,18 @@ class Store {
             }
         }
         if (!out.isEmpty()) save();
+        return out;
+    }
+
+    /** Tất cả việc hôm nay đã đến giờ mà chưa làm xong (theo giờ tăng dần). */
+    synchronized List<JSONObject> pendingDue(String hm) {
+        List<JSONObject> out = new ArrayList<>();
+        JSONArray a = ensureDay(LocalDate.now()).optJSONArray("items");
+        for (int i = 0; a != null && i < a.length(); i++) {
+            JSONObject it = a.optJSONObject(i);
+            if (!it.optBoolean("deleted") && !it.optBoolean("done") && it.optString("time").compareTo(hm) <= 0)
+                out.add(copy(it));
+        }
         return out;
     }
 
